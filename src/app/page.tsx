@@ -9,15 +9,25 @@ const ROOM_KEY = "pokedraft-room-id", NICK_KEY = "pokedraft-nickname";
 const money = new Intl.NumberFormat("fr-FR");
 let portraitFetchChain: Promise<unknown> = Promise.resolve();
 let portraitLastRequestAt = 0;
-function fetchPortraitData(url:string) {
-  const request=portraitFetchChain.then(async()=>{
-    const delay=Math.max(0,450-(Date.now()-portraitLastRequestAt));
-    if(delay)await new Promise(resolve=>window.setTimeout(resolve,delay));
-    portraitLastRequestAt=Date.now();
+type PortraitResponse = { image_url?: unknown; image_urls?: unknown } | null;
+const portraitResponseCache = new Map<string, Promise<PortraitResponse>>();
+const portraitImageCache = new Map<string, string[]>();
+function fetchPortraitData(url:string,throttle=false) {
+  const cached=portraitResponseCache.get(url);
+  if(cached)return cached;
+  const load=async():Promise<PortraitResponse>=>{
+    if(throttle){
+      const delay=Math.max(0,450-(Date.now()-portraitLastRequestAt));
+      if(delay)await new Promise(resolve=>window.setTimeout(resolve,delay));
+      portraitLastRequestAt=Date.now();
+    }
     const response=await fetch(url);
     return response.ok?response.json():null;
-  });
-  portraitFetchChain=request.then(()=>undefined,()=>undefined);
+  };
+  const request=throttle?portraitFetchChain.then(load):load();
+  portraitResponseCache.set(url,request);
+  if(throttle)portraitFetchChain=request.then(()=>undefined,()=>undefined);
+  void request.catch(()=>{if(portraitResponseCache.get(url)===request)portraitResponseCache.delete(url);});
   return request;
 }
 type AuctionResult={round_no:number;pokemon:{display_name:string;sprite:string};winner_id:string|null;winner_name:string|null;price:number};
@@ -256,8 +266,25 @@ function CharacterDraftGame({state,draft,now,loading,universe,onDraw,onDecide}:{
 }
 
 function CharacterPortrait({universe,name,label,searchName}:{universe:"one_piece"|"anime"|"demon_slayer"|"dragon_ball"|"jujutsu_kaisen"|"bleach";name:string;label:string;searchName?:string}){
-  const [images,setImages]=useState<string[]>([]),[imageIndex,setImageIndex]=useState(0);
-  useEffect(()=>{let cancelled=false;setImages([]);setImageIndex(0);const route=universe==="anime"?"anime-character-image":universe==="one_piece"?"one-piece-image":universe==="demon_slayer"?"demon-slayer-image":universe==="dragon_ball"?"dragon-ball-image":universe==="jujutsu_kaisen"?"jujutsu-kaisen-image":"bleach-image";const query=`name=${encodeURIComponent(name)}${universe==="anime"&&searchName?`&series=${encodeURIComponent(searchName)}`:""}`;const url=`/api/${route}?${query}`;const imageRequest=universe==="anime"||universe==="one_piece"?fetchPortraitData(url):fetch(url).then(response=>response.ok?response.json():null);imageRequest.then(data=>{if(cancelled)return;const candidates:string[]=[];if(Array.isArray(data?.image_urls)){for(const value of data.image_urls){if(typeof value==="string")candidates.push(value);}}if(typeof data?.image_url==="string")candidates.unshift(data.image_url);const uniqueCandidates:string[]=candidates.filter((value,index)=>candidates.indexOf(value)===index);setImages(uniqueCandidates);}).catch(()=>{});return()=>{cancelled=true;};},[universe,name,searchName]);
-  const image=images[imageIndex];
-  return image?<img src={image} alt={label} loading="lazy" referrerPolicy="no-referrer" onError={()=>setImageIndex(index=>index+1)} style={{display:"block",width:"100%",height:170,objectFit:"contain",margin:"8px auto"}}/>:<div role="img" aria-label={label} style={{display:"grid",placeItems:"center",height:170,fontSize:48}}>{universe==="anime"?"✨":universe==="one_piece"?"🏴‍☠️":universe==="demon_slayer"?"⚔️":universe==="dragon_ball"?"🐉":universe==="jujutsu_kaisen"?"👊":"⚔️"}</div>;
+  const route=universe==="anime"?"anime-character-image":universe==="one_piece"?"one-piece-image":universe==="demon_slayer"?"demon-slayer-image":universe==="dragon_ball"?"dragon-ball-image":universe==="jujutsu_kaisen"?"jujutsu-kaisen-image":"bleach-image";
+  const query=`name=${encodeURIComponent(name)}${universe==="anime"&&searchName?`&series=${encodeURIComponent(searchName)}`:""}`;
+  const url=`/api/${route}?${query}`;
+  const [portrait,setPortrait]=useState<{url:string;images:string[];index:number}>(()=>({url,images:portraitImageCache.get(url)??[],index:0}));
+  useEffect(()=>{
+    let cancelled=false;
+    const cachedImages=portraitImageCache.get(url)??[];
+    setPortrait({url,images:cachedImages,index:0});
+    fetchPortraitData(url,universe==="anime"||universe==="one_piece").then(data=>{
+      if(cancelled)return;
+      const candidates:string[]=[];
+      if(Array.isArray(data?.image_urls)){for(const value of data.image_urls){if(typeof value==="string")candidates.push(value);}}
+      if(typeof data?.image_url==="string")candidates.unshift(data.image_url);
+      const uniqueCandidates:string[]=candidates.filter((value,index)=>candidates.indexOf(value)===index);
+      portraitImageCache.set(url,uniqueCandidates);
+      setPortrait({url,images:uniqueCandidates,index:0});
+    }).catch(()=>{});
+    return()=>{cancelled=true;};
+  },[url,universe]);
+  const image=portrait.url===url?portrait.images[portrait.index]:undefined;
+  return image?<img src={image} alt={label} loading="eager" decoding="async" referrerPolicy="no-referrer" onError={()=>setPortrait(current=>current.url===url?{...current,index:current.index+1}:current)} style={{display:"block",width:"100%",height:170,objectFit:"contain",margin:"8px auto"}}/>:<div role="img" aria-label={label} style={{display:"grid",placeItems:"center",height:170,fontSize:48}}>{universe==="anime"?"✨":universe==="one_piece"?"🏴‍☠️":universe==="demon_slayer"?"⚔️":universe==="dragon_ball"?"🐉":universe==="jujutsu_kaisen"?"👊":"⚔️"}</div>;
 }
