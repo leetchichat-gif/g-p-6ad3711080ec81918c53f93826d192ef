@@ -23,6 +23,23 @@ const aliases: Record<string, string[]> = {
   edwardnewgate: ["Edward Newgate", "Whitebeard"],
   goldroger: ["Gol D. Roger", "Gold Roger", "Gold D. Roger"],
   bigmom: ["Charlotte Linlin", "Big Mom"],
+  portgasdace: ["Portgas D. Ace", "Portgas Ace", "Ace"],
+  nefertarivivi: ["Nefertari Vivi", "Vivi"],
+  roblucci: ["Rob Lucci", "Rob Lucci (CP0)"],
+  koby: ["Koby", "Coby"],
+  enel: ["Enel", "Eneru"],
+  kozukioden: ["Kozuki Oden", "Oden"],
+  killer: ["Killer", "Kamazo"],
+  tonytonychopper: ["Tony Tony Chopper", "Chopper"],
+  roronoazoro: ["Roronoa Zoro", "Zoro"],
+  charlottelinlin: ["Charlotte Linlin", "Big Mom"],
+  nicorobin: ["Nico Robin", "Robin"],
+  sengoku: ["Sengoku", "Sengoku the Buddha"],
+  monkeydluffy: ["Monkey D. Luffy", "Luffy"],
+  monkeyddragon: ["Monkey D. Dragon", "Dragon"],
+  charlottekatakuri: ["Charlotte Katakuri", "Katakuri"],
+  marco: ["Marco", "Marco the Phoenix"],
+  silversrayleigh: ["Silvers Rayleigh", "Rayleigh"],
 };
 
 function normalized(value: string) {
@@ -113,7 +130,42 @@ export async function GET(request: Request) {
     }
   }
 
+  // Last fallback: use the portrait attached to the exact page in the One Piece Wiki.
+  for (const search of names) {
+    const imageUrl = await onePieceWikiImage(search);
+    if (imageUrl) return imageUrl;
+  }
+
   return Response.json({ image_url: null }, { headers: { "Cache-Control": "no-store" } });
+}
+
+async function onePieceWikiImage(search: string): Promise<Response | null> {
+  try {
+    const params = new URLSearchParams({
+      action: "query",
+      titles: search,
+      prop: "pageimages",
+      piprop: "thumbnail",
+      pithumbsize: "600",
+      redirects: "1",
+      format: "json",
+      formatversion: "2",
+    });
+    const response = await fetch(`https://onepiece.fandom.com/api.php?${params}`, {
+      headers: { Accept: "application/json", "User-Agent": "PokeDraft/1.0 (character image lookup)" },
+      next: { revalidate: 86400 },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) return null;
+    const payload = await response.json() as {
+      query?: { pages?: Array<{ title?: string; thumbnail?: { source?: string } }> };
+    };
+    const page = payload.query?.pages?.find((item) => normalized(item.title ?? "") === normalized(search));
+    const imageUrl = page?.thumbnail?.source;
+    return isHttpsImage(imageUrl) ? imageResponse(imageUrl) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function aniListOnePieceImage(search: string): Promise<string | null> {
