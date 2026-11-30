@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, Clipboard, Crown, DoorOpen, Eye, Link2, LockKeyhole, ShieldCheck, Sparkles, Swords, Users } from "lucide-react";
 import { ensureIdentity, getSupabase, rpc } from "@/lib/supabase";
 import type { AnimeStatKey, OnePieceStatKey, RoomState } from "@/lib/types";
@@ -280,9 +280,18 @@ function AnimeStatsGame({state,draft,loading,onChoose}:{state:RoomState;draft:No
 
 function OnePieceGuessGame({state,game,loading,onGuess}:{state:RoomState;game:NonNullable<RoomState["one_piece_guess"]>;loading:boolean;onGuess:(characterId:string)=>void}){
   const [guessName,setGuessName]=useState("");
+  const [opponentNotice,setOpponentNotice]=useState("");
+  const seenWrongGuessCount=useRef(game.wrong_guess_count);
   const listId=`one-piece-guess-options-${state.room.id}`;
   const selectedCharacter=game.characters.find(character=>character.name===guessName);
   const revealed=game.revealed_characters??[];
+  useEffect(()=>{
+    if(game.wrong_guess_count>seenWrongGuessCount.current){
+      seenWrongGuessCount.current=game.wrong_guess_count;
+      if(game.last_wrong_guess_by!==state.user_id)setOpponentNotice(`${game.last_wrong_guesser_name??"Ton adversaire"} vient de faire un faux guess.`);
+    }
+  },[game.wrong_guess_count,game.last_wrong_guess_by,game.last_wrong_guesser_name,state.user_id]);
+  useEffect(()=>{if(!opponentNotice)return;const timeout=window.setTimeout(()=>setOpponentNotice(""),4500);return()=>window.clearTimeout(timeout);},[opponentNotice]);
   return <section className="panel history">
     <div className="history-head"><div><div className="eyebrow">🏴‍☠️ Guess One Piece</div><h2 className="section-title">Devine le personnage adverse</h2></div><span className="pill">Sans timer</span></div>
     {game.phase==="finished"?<>
@@ -295,6 +304,7 @@ function OnePieceGuessGame({state,game,loading,onGuess}:{state:RoomState;game:No
         <h2 className="pokemon-name">{game.my_character.name}</h2>
       </div>
       <p className="notice">Échangez des indices à l’oral. Saisis le nom du personnage de l’adversaire ; le premier à trouver gagne. Une mauvaise réponse ne met pas fin à la partie.</p>
+      {opponentNotice&&<p className="notice" role="alert">{opponentNotice}</p>}
       <div className="option">
         <label className="field-label" htmlFor={`${listId}-input`}>Quel est le personnage de l’adversaire ?</label>
         <input className="input" id={`${listId}-input`} list={listId} value={guessName} autoComplete="off" placeholder="Écris un nom, ex. G…" onChange={event=>setGuessName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&selectedCharacter&&!loading)onGuess(selectedCharacter.id);}}/>
