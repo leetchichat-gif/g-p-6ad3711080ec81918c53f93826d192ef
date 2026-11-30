@@ -54,6 +54,9 @@ export type OnePieceGuessState = {
   winner_id: string | null;
   winner_name: string | null;
   revealed_characters: OnePieceCharacter[] | null;
+  wrong_guess_count: number;
+  last_wrong_guess_by: string | null;
+  last_wrong_guesser_name: string | null;
 };
 export type AnimeStatKey = "strength" | "speed" | "iq" | "battle_iq" | "ability" | "durability" | "weapon" | "ally";
 export type AnimeStatsState = {
