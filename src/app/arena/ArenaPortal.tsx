@@ -78,7 +78,10 @@ export default function ArenaPortal({ section }: { section: Section }) {
         const { data, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: { data: { username: cleanName } },
+          options: {
+            data: { username: cleanName },
+            emailRedirectTo: `${window.location.origin}/arena`,
+          },
         });
         if (signUpError) {
           if (/profiles_username_ci_unique|duplicate key|already registered/i.test(signUpError.message)) {
