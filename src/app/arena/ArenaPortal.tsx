@@ -233,7 +233,7 @@ export default function ArenaPortal({ section }: { section: Section }) {
       });
       if (grantError) throw grantError;
       await searchAccounts();
-      setMessage(`${numberFormat.format(amount)} ${currency === "coins" ? "Coins" : "Gems" crédités à ${target.username}.`);
+      setMessage(`${numberFormat.format(amount)} ${currency === "coins" ? "Coins" : "Gems"} crédités à ${target.username}.`);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
