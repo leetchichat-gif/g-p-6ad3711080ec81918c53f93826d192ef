@@ -27,8 +27,8 @@ type ArenaRarity = "common" | "uncommon" | "rare" | "epic" | "legendary" | "myth
 type ArenaCard = { id: string; name: string; rarity: ArenaRarity; rarity_order: number; asset_path: string; quantity: number };
 type BoosterPull = ArenaCard & { draw_no: number; result: "new" | "duplicate_kept" | "duplicate_discarded" };
 type ArenaInventory = { unique_cards: ArenaCard[]; duplicate_cards: ArenaCard[] };
-type ShopState = { coins: number; last_daily_claim_at: string | null; can_claim_daily: boolean; booster_price: number; maximum_quantity: number };
-type BoosterOpenResponse = { pulls: BoosterPull[]; coins: number; coins_spent: number; quantity: number };
+type ShopState = { coins: number; gems: number; last_daily_claim_at: string | null; can_claim_daily: boolean; booster_price_coins: number; booster_price_gems: number; maximum_quantity: number; gem_odds: Record<string, number> };
+type BoosterOpenResponse = { pulls: BoosterPull[]; coins: number; gems: number; payment_currency: "coins" | "gems"; amount_spent: number; coins_spent: number; gems_spent: number; quantity: number };
 
 const restrictedMessage = "Cette partie est encore en développement, l'accès est restreint.";
 const numberFormat = new Intl.NumberFormat("fr-FR");
@@ -114,6 +114,7 @@ export default function ArenaPortal({ section }: { section: Section }) {
   const [shopState, setShopState] = useState<ShopState | null>(null);
   const [inventory, setInventory] = useState<ArenaInventory | null>(null);
   const [boosterQuantity, setBoosterQuantity] = useState(1);
+  const [boosterCurrency, setBoosterCurrency] = useState<"coins" | "gems">("coins");
   const [pulls, setPulls] = useState<BoosterPull[]>([]);
   const [pullIndex, setPullIndex] = useState(0);
   const [revealStage, setRevealStage] = useState<"idle" | "opening" | "special" | "card" | "complete">("idle");
@@ -194,6 +195,7 @@ export default function ArenaPortal({ section }: { section: Section }) {
       const { data, error: openError } = await supabase.rpc("arena_open_boosters", {
         p_quantity: quantity,
         p_request_id: crypto.randomUUID(),
+        p_currency: boosterCurrency,
       });
       if (openError) throw openError;
       const result = data as BoosterOpenResponse;
@@ -458,13 +460,18 @@ export default function ArenaPortal({ section }: { section: Section }) {
     {section === "game" && (supabase ? <ArenaStatsBattle supabase={supabase} userId={user.id} onWalletRefresh={refreshAccount}/> : <section className="panel lobby"><p className="notice">Connexion à l’Arena en cours…</p></section>)}
     {section === "shop" && <>
       <section className="panel lobby">
-        <div className="history-head"><div><div className="eyebrow">Boutique Arena</div><h2 className="section-title">Booster de cartes</h2></div><span className="pill"><img src="/arena/coins.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 5 }}/> {numberFormat.format(account.coins)} Coins</span></div>
-        <p className="hint">Chaque booster contient une carte. Choisis combien en ouvrir, de 1 à 100. Les cartes seront révélées une par une, des Communes aux Divines.</p>
+        <div className="history-head"><div><div className="eyebrow">Boutique Arena</div><h2 className="section-title">Booster de cartes</h2></div><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><span className="pill"><img src="/arena/coins.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 5 }}/> {numberFormat.format(account.coins)} Coins</span><span className="pill"><img src="/arena/gems.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 5 }}/> {numberFormat.format(account.gems)} Gems</span></div></div>
+        <p className="hint">Chaque booster contient une carte. Choisis le paiement et combien en ouvrir, de 1 à 100. Les cartes seront révélées une par une, des Communes aux Divines.</p>
         <div className="option" style={{ marginTop: 16 }}>
           <label className="field-label" htmlFor="booster-quantity">Nombre de boosters</label>
-          <div className="bid-controls"><input className="input" id="booster-quantity" type="number" min="1" max="100" step="1" value={boosterQuantity} disabled={busy || revealStage !== "idle" && revealStage !== "complete"} onChange={event => setBoosterQuantity(Math.min(100, Math.max(1, Math.trunc(Number(event.target.value) || 1))))}/><span className="pill">Prix : {numberFormat.format(boosterQuantity * 100)} Coins</span></div>
-          <button className="btn primary wide" style={{ marginTop: 12 }} disabled={busy || !shopState || boosterQuantity < 1 || boosterQuantity > 100 || account.coins < boosterQuantity * 100 || (revealStage !== "idle" && revealStage !== "complete")} onClick={() => void openBoosters()}>{busy ? "Ouverture en cours…" : `Ouvrir ${boosterQuantity} booster${boosterQuantity > 1 ? "s" : ""} · ${numberFormat.format(boosterQuantity * 100)} Coins`}</button>
-          {account.coins < boosterQuantity * 100 && <p className="hint">Il te manque {numberFormat.format(boosterQuantity * 100 - account.coins)} Coins. Récupère tes Coins quotidiens ci-dessous.</p>}
+          <div className="bid-controls"><input className="input" id="booster-quantity" type="number" min="1" max="100" step="1" value={boosterQuantity} disabled={busy || revealStage !== "idle" && revealStage !== "complete"} onChange={event => setBoosterQuantity(Math.min(100, Math.max(1, Math.trunc(Number(event.target.value) || 1))))}/><span className="pill">Quantité : {boosterQuantity}</span></div>
+          <div className="bid-actions" style={{ marginTop: 12 }}>
+            <button type="button" className={`btn ${boosterCurrency === "coins" ? "primary" : "secondary"}`} disabled={busy || revealStage !== "idle" && revealStage !== "complete"} onClick={() => setBoosterCurrency("coins")}><img src="/arena/coins.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 6 }}/> Payer en Coins</button>
+            <button type="button" className={`btn ${boosterCurrency === "gems" ? "primary" : "secondary"}`} disabled={busy || revealStage !== "idle" && revealStage !== "complete"} onClick={() => setBoosterCurrency("gems")}><img src="/arena/gems.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 6 }}/> Payer en Gems</button>
+          </div>
+          <button className="btn primary wide" style={{ marginTop: 12 }} disabled={busy || !shopState || boosterQuantity < 1 || boosterQuantity > 100 || (boosterCurrency === "coins" ? account.coins : account.gems) < boosterQuantity * 100 || (revealStage !== "idle" && revealStage !== "complete")} onClick={() => void openBoosters()}>{busy ? "Ouverture en cours…" : `Ouvrir ${boosterQuantity} booster${boosterQuantity > 1 ? "s" : ""} · ${numberFormat.format(boosterQuantity * 100)} ${boosterCurrency === "coins" ? "Coins" : "Gems"}`}</button>
+          {(boosterCurrency === "coins" ? account.coins : account.gems) < boosterQuantity * 100 && <p className="hint">Il te manque {numberFormat.format(boosterQuantity * 100 - (boosterCurrency === "coins" ? account.coins : account.gems))} {boosterCurrency === "coins" ? "Coins" : "Gems"}.{boosterCurrency === "coins" ? " Récupère tes Coins quotidiens ci-dessous." : ""}</p>}
+          <div className="notice" style={{ marginTop: 14 }}><b>Probabilités avec les Gems</b><p>Épique 60 % · Légendaire 26 % · Mythique 10 % · Secrète 3 % · Divin 1 %.</p><p className="hint">Les cartes Communes, Peu communes et Rares ont 0 % de chance de sortir avec un booster payé en Gems.</p></div>
         </div>
         <div className="notice" style={{ marginTop: 16 }}><b>Récompense quotidienne : 1 000 Coins</b><p>Tu peux la récupérer une fois toutes les 24 heures.</p><button className="btn secondary" disabled={busy || !shopState?.can_claim_daily} onClick={() => void claimDailyCoins()}>{shopState?.can_claim_daily ? "Récupérer 1 000 Coins" : `Déjà récupérés${shopState?.last_daily_claim_at ? ` · à nouveau dans ${formatRemaining(shopState.last_daily_claim_at, shopNow)}` : ""}`}</button></div>
         {revealStage === "opening" && pulls[pullIndex] && <div className="panel pokemon-card" style={{ marginTop: 18, textAlign: "center" }}><p className="eyebrow">Booster {pullIndex + 1}/{pulls.length} · ouverture</p><img src="/arena/cards/booster-opening-animation.svg" alt="Animation d’ouverture du booster" style={{ display: "block", width: "min(100%, 430px)", height: 300, objectFit: "contain", margin: "0 auto" }}/><p className="hint">Le booster s’ouvre…</p></div>}
