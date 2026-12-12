@@ -22,13 +22,29 @@ type ArenaAccount = {
   coins: number;
   gems: number;
 };
+type ArenaRarity = "common" | "uncommon" | "rare" | "epic" | "legendary" | "mythic" | "secret" | "divine";
+type ArenaCard = { id: string; name: string; rarity: ArenaRarity; rarity_order: number; asset_path: string; quantity: number };
+type BoosterPull = ArenaCard & { draw_no: number; result: "new" | "duplicate_kept" | "duplicate_discarded" };
+type ArenaInventory = { unique_cards: ArenaCard[]; duplicate_cards: ArenaCard[] };
+type ShopState = { coins: number; last_daily_claim_at: string | null; can_claim_daily: boolean; booster_price: number; maximum_quantity: number };
+type BoosterOpenResponse = { pulls: BoosterPull[]; coins: number; coins_spent: number; quantity: number };
 
 const restrictedMessage = "Cette partie est encore en développement, l'accès est restreint.";
 const numberFormat = new Intl.NumberFormat("fr-FR");
+const rarityInfo: Record<ArenaRarity, { label: string; color: string }> = {
+  common: { label: "Commun", color: "#c5a27f" }, uncommon: { label: "Peu commun", color: "#8ad0a5" },
+  rare: { label: "Rare", color: "#75baff" }, epic: { label: "Épique", color: "#c39aff" },
+  legendary: { label: "Légendaire", color: "#ffc65c" }, mythic: { label: "Mythique", color: "#ff75dc" },
+  secret: { label: "Secrète", color: "#74e3e1" }, divine: { label: "Divin", color: "#fff0ae" },
+};
+const specialReveal: Partial<Record<ArenaRarity, string>> = {
+  mythic: "/arena/cards/reveal-mythique.svg", secret: "/arena/cards/reveal-secrete.svg", divine: "/arena/cards/reveal-divine.svg",
+};
+const sortedRarities = Object.keys(rarityInfo) as ArenaRarity[];
 const navItems: { key: Section; label: string; href: string; icon: string; description: string }[] = [
   { key: "game", label: "Jeu", href: "/arena/game", icon: "⚔️", description: "La bataille de stats arrivera ici." },
-  { key: "shop", label: "Boutique", href: "/arena/shop", icon: "🛒", description: "La boutique sera ajoutée plus tard." },
-  { key: "inventory", label: "Inventaire", href: "/arena/inventory", icon: "🎴", description: "Tes cartes seront classées par rareté ici." },
+  { key: "shop", label: "Boutique", href: "/arena/shop", icon: "🛒", description: "Boosters et Coins quotidiens." },
+  { key: "inventory", label: "Inventaire", href: "/arena/inventory", icon: "🎴", description: "Collection unique et doublons." },
 ];
 
 function makeArenaClient() {
@@ -52,6 +68,31 @@ function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : "Une erreur est survenue. Réessaie.";
 }
 
+function formatRemaining(lastClaimAt: string, now: number) {
+  const remaining = Math.max(0, new Date(lastClaimAt).getTime() + 24 * 60 * 60 * 1000 - now);
+  if (remaining === 0) return "maintenant";
+  const hours = Math.floor(remaining / 3_600_000);
+  const minutes = Math.ceil((remaining % 3_600_000) / 60_000);
+  return `${hours} h ${minutes} min`;
+}
+
+function InventoryCards({ cards, empty, duplicates }: { cards: ArenaCard[]; empty: string; duplicates: boolean }) {
+  if (cards.length === 0) return <p className="hint">{empty}</p>;
+  return <div>{sortedRarities.map(rarity => {
+    const rarityCards = cards.filter(card => card.rarity === rarity);
+    if (rarityCards.length === 0) return null;
+    return <section key={rarity} style={{ marginTop: 16 }}>
+      <h4 className="section-title" style={{ color: rarityInfo[rarity].color }}>{rarityInfo[rarity].label}</h4>
+      <div className="collection">{rarityCards.map(card => <article className="owned" key={card.id} style={{ position: "relative" }}>
+        {duplicates && <span className="pill" style={{ position: "absolute", top: 8, right: 8, zIndex: 1 }}>×{card.quantity}</span>}
+        <img src={card.asset_path} alt={card.name} loading="lazy" decoding="async" style={{ width: "100%", height: 245, objectFit: "contain" }}/>
+        <p>{card.name}</p>
+        {duplicates && <small>{card.quantity} doublon{card.quantity > 1 ? "s" : ""}</small>}
+      </article>)}</div>
+    </section>;
+  })}</div>;
+}
+
 export default function ArenaPortal({ section }: { section: Section }) {
   const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -67,6 +108,105 @@ export default function ArenaPortal({ section }: { section: Section }) {
   const [adminSearch, setAdminSearch] = useState("");
   const [adminAccounts, setAdminAccounts] = useState<ArenaAccount[]>([]);
   const [grantAmounts, setGrantAmounts] = useState<Record<string, string>>({});
+  const [shopState, setShopState] = useState<ShopState | null>(null);
+  const [inventory, setInventory] = useState<ArenaInventory | null>(null);
+  const [boosterQuantity, setBoosterQuantity] = useState(1);
+  const [pulls, setPulls] = useState<BoosterPull[]>([]);
+  const [pullIndex, setPullIndex] = useState(0);
+  const [revealStage, setRevealStage] = useState<"idle" | "opening" | "special" | "card" | "complete">("idle");
+  const [shopNow, setShopNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (!supabase || !user || !account?.is_whitelisted) return;
+    let active = true;
+    if (section === "shop") {
+      void supabase.rpc("arena_get_shop_state").then(({ data, error: stateError }) => {
+        if (stateError) throw stateError;
+        if (active) setShopState(data as ShopState);
+      }).catch(cause => { if (active) setError(errorText(cause)); });
+    }
+    if (section === "inventory") {
+      void supabase.rpc("arena_get_inventory").then(({ data, error: stateError }) => {
+        if (stateError) throw stateError;
+        if (active) setInventory(data as ArenaInventory);
+      }).catch(cause => { if (active) setError(errorText(cause)); });
+    }
+    return () => { active = false; };
+  }, [supabase, user?.id, account?.is_whitelisted, section]);
+
+  useEffect(() => {
+    if (section !== "shop") return;
+    const timer = window.setInterval(() => setShopNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, [section]);
+
+  useEffect(() => {
+    const pull = pulls[pullIndex];
+    if (!pull || (revealStage !== "opening" && revealStage !== "special")) return;
+    const delay = revealStage === "opening" ? 1800 : 2400;
+    const nextStage = revealStage === "opening" && specialReveal[pull.rarity] ? "special" : "card";
+    const timer = window.setTimeout(() => setRevealStage(nextStage), delay);
+    return () => window.clearTimeout(timer);
+  }, [pulls, pullIndex, revealStage]);
+
+  async function refreshAccount() {
+    if (!supabase) return;
+    const status = await getArenaStatus(supabase);
+    setAccount(status);
+  }
+
+  async function claimDailyCoins() {
+    if (!supabase) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const { error: claimError } = await supabase.rpc("arena_claim_daily_coins");
+      if (claimError) throw claimError;
+      await refreshAccount();
+      const { data, error: stateError } = await supabase.rpc("arena_get_shop_state");
+      if (stateError) throw stateError;
+      setShopState(data as ShopState);
+      setMessage("1 000 Coins quotidiens ajoutés à ton portefeuille.");
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function openBoosters() {
+    if (!supabase || busy) return;
+    const quantity = Math.min(100, Math.max(1, Math.trunc(boosterQuantity)));
+    setBusy(true); setError(""); setMessage(""); setPulls([]); setPullIndex(0); setRevealStage("idle");
+    try {
+      const { data, error: openError } = await supabase.rpc("arena_open_boosters", {
+        p_quantity: quantity,
+        p_request_id: crypto.randomUUID(),
+      });
+      if (openError) throw openError;
+      const result = data as BoosterOpenResponse;
+      if (!result || !Array.isArray(result.pulls) || result.pulls.length !== quantity) throw new Error("La réponse du serveur ne contient pas toutes les cartes du booster.");
+      setPulls(result.pulls);
+      setBoosterQuantity(quantity);
+      setRevealStage("opening");
+      try { await refreshAccount(); } catch (cause) { setError(`Cartes enregistrées. Actualisation du solde impossible : ${errorText(cause)}`); }
+      try {
+        const { data: nextShopState, error: stateError } = await supabase.rpc("arena_get_shop_state");
+        if (stateError) throw stateError;
+        setShopState(nextShopState as ShopState);
+      } catch (cause) { setError(`Cartes enregistrées. Actualisation de la boutique impossible : ${errorText(cause)}`); }
+    } catch (cause) { setRevealStage("idle"); setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function refreshInventory() {
+    if (!supabase) return;
+    const { data, error: inventoryError } = await supabase.rpc("arena_get_inventory");
+    if (inventoryError) throw inventoryError;
+    setInventory(data as ArenaInventory);
+  }
+
+  function showNextCard() {
+    if (pullIndex + 1 >= pulls.length) { setRevealStage("complete"); return; }
+    setPullIndex(index => index + 1);
+    setRevealStage("opening");
+  }
 
   useEffect(() => {
     let active = true;
@@ -288,10 +428,34 @@ export default function ArenaPortal({ section }: { section: Section }) {
     <nav className="features" aria-label="Menu Arena">{navItems.map(item => <Link key={item.key} className="panel feature" style={{ color: "inherit", textDecoration: "none" }} href={item.href} aria-current={section === item.key ? "page" : undefined}><span className="feature-icon">{item.icon}</span><b>{item.label}</b><span>{item.description}</span></Link>)}
       {account.is_admin && <Link className="panel feature" style={{ color: "inherit", textDecoration: "none" }} href="/arena/admin" aria-current={section === "admin" ? "page" : undefined}><span className="feature-icon">🛡️</span><b>Administration</b><span>Whitelist et soldes des joueurs.</span></Link>}
     </nav>
-    {section === "home" && <section className="panel lobby"><h2 className="section-title">Ton espace Arena</h2><p className="hint">Les cartes, la boutique et la bataille de stats seront ajoutées plus tard.</p></section>}
+    {section === "home" && <section className="panel lobby"><h2 className="section-title">Ton espace Arena</h2><p className="hint">Ouvre des boosters dans la boutique et retrouve tes cartes dans l’inventaire. La bataille de stats arrivera plus tard.</p></section>}
     {section === "game" && <section className="panel lobby"><h2 className="section-title">Bataille de stats</h2><p className="hint">Le mode de jeu sera ajouté ici. Cette page ne modifie pas les modes actuels du site.</p><Link className="btn secondary wide" href="/arena">Retour à l’Arena</Link></section>}
-    {section === "shop" && <section className="panel lobby"><h2 className="section-title">Boutique</h2><p className="hint">La boutique est vide pour le moment. Les objets et achats seront ajoutés plus tard.</p></section>}
-    {section === "inventory" && <section className="panel lobby"><h2 className="section-title">Inventaire</h2><p className="hint">Tu n’as pas encore de cartes. Elles seront affichées ici, triées par rareté, quand les récompenses seront disponibles.</p></section>}
+    {section === "shop" && <>
+      <section className="panel lobby">
+        <div className="history-head"><div><div className="eyebrow">Boutique Arena</div><h2 className="section-title">Booster de cartes</h2></div><span className="pill"><img src="/arena/coins.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 5 }}/> {numberFormat.format(account.coins)} Coins</span></div>
+        <p className="hint">Chaque booster contient une carte. Choisis combien en ouvrir, de 1 à 100. Les cartes seront révélées une par une, des Communes aux Divines.</p>
+        <div className="option" style={{ marginTop: 16 }}>
+          <label className="field-label" htmlFor="booster-quantity">Nombre de boosters</label>
+          <div className="bid-controls"><input className="input" id="booster-quantity" type="number" min="1" max="100" step="1" value={boosterQuantity} disabled={busy || revealStage !== "idle" && revealStage !== "complete"} onChange={event => setBoosterQuantity(Math.min(100, Math.max(1, Math.trunc(Number(event.target.value) || 1))))}/><span className="pill">Prix : {numberFormat.format(boosterQuantity * 100)} Coins</span></div>
+          <button className="btn primary wide" style={{ marginTop: 12 }} disabled={busy || !shopState || boosterQuantity < 1 || boosterQuantity > 100 || account.coins < boosterQuantity * 100 || (revealStage !== "idle" && revealStage !== "complete")} onClick={() => void openBoosters()}>{busy ? "Ouverture en cours…" : `Ouvrir ${boosterQuantity} booster${boosterQuantity > 1 ? "s" : ""} · ${numberFormat.format(boosterQuantity * 100)} Coins`}</button>
+          {account.coins < boosterQuantity * 100 && <p className="hint">Il te manque {numberFormat.format(boosterQuantity * 100 - account.coins)} Coins. Récupère tes Coins quotidiens ci-dessous.</p>}
+        </div>
+        <div className="notice" style={{ marginTop: 16 }}><b>Récompense quotidienne : 1 000 Coins</b><p>Tu peux la récupérer une fois toutes les 24 heures.</p><button className="btn secondary" disabled={busy || !shopState?.can_claim_daily} onClick={() => void claimDailyCoins()}>{shopState?.can_claim_daily ? "Récupérer 1 000 Coins" : `Déjà récupérés${shopState?.last_daily_claim_at ? ` · à nouveau dans ${formatRemaining(shopState.last_daily_claim_at, shopNow)}` : ""}`}</button></div>
+        {revealStage === "opening" && pulls[pullIndex] && <div className="panel pokemon-card" style={{ marginTop: 18, textAlign: "center" }}><p className="eyebrow">Booster {pullIndex + 1}/{pulls.length} · ouverture</p><img src="/arena/cards/booster-opening-animation.svg" alt="Animation d’ouverture du booster" style={{ display: "block", width: "min(100%, 430px)", height: 300, objectFit: "contain", margin: "0 auto" }}/><p className="hint">Le booster s’ouvre…</p></div>}
+        {revealStage === "special" && pulls[pullIndex] && <div className="panel pokemon-card" style={{ marginTop: 18, textAlign: "center" }}><p className="eyebrow">Une carte {rarityInfo[pulls[pullIndex].rarity].label} !</p><img src={specialReveal[pulls[pullIndex].rarity]} alt={`Animation de révélation ${rarityInfo[pulls[pullIndex].rarity].label}`} style={{ display: "block", width: "min(100%, 520px)", height: 300, objectFit: "contain", margin: "0 auto" }}/></div>}
+        {revealStage === "card" && pulls[pullIndex] && <div className="panel pokemon-card" style={{ marginTop: 18, textAlign: "center" }}><div className="history-head"><span className="pill">Carte {pullIndex + 1}/{pulls.length}</span><span className="pill" style={{ color: rarityInfo[pulls[pullIndex].rarity].color }}>{rarityInfo[pulls[pullIndex].rarity].label}</span></div><img src={pulls[pullIndex].asset_path} alt={pulls[pullIndex].name} decoding="async" style={{ display: "block", width: "min(100%, 360px)", height: "auto", maxHeight: 540, objectFit: "contain", margin: "14px auto" }}/><h3 className="section-title">{pulls[pullIndex].name}</h3><p className="hint">{pulls[pullIndex].result === "new" ? "Nouvelle carte ajoutée à tes cartes uniques." : pulls[pullIndex].result === "duplicate_kept" ? "Doublon conservé dans ton inventaire." : "Doublon Commun à Épique : il a été automatiquement supprimé."}</p><button className="btn primary wide" onClick={showNextCard}>{pullIndex + 1 < pulls.length ? "Carte suivante" : "Terminer l’ouverture"} <span aria-hidden="true">→</span></button></div>}
+        {revealStage === "complete" && <div className="notice" style={{ marginTop: 18 }}><b>Ouverture terminée : {pulls.length} carte{pulls.length > 1 ? "s" : ""} révélée{pulls.length > 1 ? "s" : ""}.</b><p>Les cartes sont déjà enregistrées dans ton inventaire et affichées dans l’ordre des raretés.</p><button className="btn secondary" onClick={() => { setPulls([]); setRevealStage("idle"); }}>Retour à la boutique</button></div>}
+      </section>
+    </>}
+    {section === "inventory" && <section className="panel lobby"><div className="history-head"><div><div className="eyebrow">Collection Arena</div><h2 className="section-title">Inventaire</h2></div><button className="btn secondary" disabled={busy} onClick={() => { setBusy(true); void refreshInventory().catch(cause => setError(errorText(cause))).finally(() => setBusy(false)); }}>Actualiser</button></div>
+      {!inventory ? <p className="notice">Chargement de l’inventaire…</p> : <>
+        <h3 className="section-title" style={{ marginTop: 18 }}>Cartes uniques · {inventory.unique_cards.length}</h3>
+        <InventoryCards cards={inventory.unique_cards} empty="Aucune carte unique pour le moment. Ouvre un booster dans la boutique !" duplicates={false}/>
+        <h3 className="section-title" style={{ marginTop: 28 }}>Doublons · {inventory.duplicate_cards.reduce((sum, card) => sum + card.quantity, 0)}</h3>
+        <p className="hint">Les doublons Légendaires, Mythiques, Secrets et Divins sont conservés. Les doublons Commun à Épique sont supprimés automatiquement.</p>
+        <InventoryCards cards={inventory.duplicate_cards} empty="Aucun doublon conservé pour le moment." duplicates/>
+      </>}
+    </section>}
     {section === "admin" && (account.is_admin ? <section className="panel lobby">
       <div className="history-head"><div><div className="eyebrow">Espace sécurisé</div><h2 className="section-title">Administration Arena</h2></div><span className="pill">Admin</span></div>
       <p className="hint">Recherche un pseudo pour autoriser l’accès ou créditer des Coins et Gems. Les montants sont ajoutés au solde du compte.</p>
