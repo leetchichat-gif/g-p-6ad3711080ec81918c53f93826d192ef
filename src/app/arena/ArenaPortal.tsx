@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
+import ArenaStatsBattle from "./ArenaStatsBattle";
 
 type Section = "home" | "game" | "shop" | "inventory" | "admin";
 type ArenaStatus = {
@@ -42,7 +43,7 @@ const specialReveal: Partial<Record<ArenaRarity, string>> = {
 };
 const sortedRarities = Object.keys(rarityInfo) as ArenaRarity[];
 const navItems: { key: Section; label: string; href: string; icon: string; description: string }[] = [
-  { key: "game", label: "Jeu", href: "/arena/game", icon: "⚔️", description: "La bataille de stats arrivera ici." },
+  { key: "game", label: "Jeu", href: "/arena/game", icon: "⚔️", description: "Bataille de stats, de 2 à 8 joueurs." },
   { key: "shop", label: "Boutique", href: "/arena/shop", icon: "🛒", description: "Boosters et Coins quotidiens." },
   { key: "inventory", label: "Inventaire", href: "/arena/inventory", icon: "🎴", description: "Collection unique et doublons." },
 ];
@@ -65,7 +66,9 @@ async function getArenaStatus(client: SupabaseClient): Promise<ArenaStatus> {
 }
 
 function errorText(cause: unknown) {
-  return cause instanceof Error ? cause.message : "Une erreur est survenue. Réessaie.";
+  if (cause instanceof Error) return cause.message;
+  if (cause && typeof cause === "object" && "message" in cause && typeof cause.message === "string") return cause.message;
+  return typeof cause === "string" ? cause : "Une erreur est survenue. Réessaie.";
 }
 
 function formatRemaining(lastClaimAt: string, now: number) {
@@ -115,6 +118,14 @@ export default function ArenaPortal({ section }: { section: Section }) {
   const [pullIndex, setPullIndex] = useState(0);
   const [revealStage, setRevealStage] = useState<"idle" | "opening" | "special" | "card" | "complete">("idle");
   const [shopNow, setShopNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (section !== "admin" || !user || !account?.is_admin || !account.username) return;
+    const self: ArenaAccount = { user_id: user.id, username: account.username, is_whitelisted: account.is_whitelisted, is_admin: account.is_admin, coins: account.coins, gems: account.gems };
+    setAdminAccounts(current => current.some(item => item.user_id === self.user_id)
+      ? current.map(item => item.user_id === self.user_id ? self : item)
+      : [self, ...current]);
+  }, [section, user?.id, account?.username, account?.is_admin, account?.is_whitelisted, account?.coins, account?.gems]);
 
   useEffect(() => {
     if (!supabase || !user || !account?.is_whitelisted) return;
@@ -334,7 +345,11 @@ export default function ArenaPortal({ section }: { section: Section }) {
         p_search: adminSearch.trim(),
       });
       if (searchError) throw searchError;
-      setAdminAccounts((data ?? []) as ArenaAccount[]);
+      const results = (data ?? []) as ArenaAccount[];
+      if (user && account.username && account.username.toLowerCase().includes(adminSearch.trim().toLowerCase()) && !results.some(item => item.user_id === user.id)) {
+        results.unshift({ user_id: user.id, username: account.username, is_whitelisted: account.is_whitelisted, is_admin: account.is_admin, coins: account.coins, gems: account.gems });
+      }
+      setAdminAccounts(results);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -352,7 +367,7 @@ export default function ArenaPortal({ section }: { section: Section }) {
         p_allowed: !target.is_whitelisted,
       });
       if (updateError) throw updateError;
-      await searchAccounts();
+      setAdminAccounts(current => current.map(item => item.user_id === target.user_id ? { ...item, is_whitelisted: !target.is_whitelisted } : item));
       setMessage(target.is_whitelisted ? `Accès retiré pour ${target.username}.` : `${target.username} peut maintenant entrer dans l’Arena.`);
     } catch (cause) {
       setError(errorText(cause));
@@ -371,13 +386,19 @@ export default function ArenaPortal({ section }: { section: Section }) {
     setBusy(true);
     setError("");
     try {
-      const { error: grantError } = await supabase.rpc("arena_admin_grant_currency", {
+      const { data, error: grantError } = await supabase.rpc("arena_admin_grant_currency", {
         p_username: target.username,
         p_currency: currency,
         p_amount: amount,
       });
       if (grantError) throw grantError;
-      await searchAccounts();
+      const balances = (Array.isArray(data) ? data[0] : data) as { coins?: number | string; gems?: number | string } | null;
+      if (!balances) throw new Error("Le serveur n’a pas renvoyé le nouveau solde.");
+      const coins = Number(balances.coins ?? target.coins);
+      const gems = Number(balances.gems ?? target.gems);
+      setAdminAccounts(current => current.map(item => item.user_id === target.user_id ? { ...item, coins, gems } : item));
+      if (target.user_id === user?.id) setAccount(current => current ? { ...current, coins, gems } : current);
+      setGrantAmounts(current => ({ ...current, [target.user_id]: "" }));
       setMessage(`${numberFormat.format(amount)} ${currency === "coins" ? "Coins" : "Gems"} crédités à ${target.username}.`);
     } catch (cause) {
       setError(errorText(cause));
@@ -434,7 +455,7 @@ export default function ArenaPortal({ section }: { section: Section }) {
       {account.is_admin && <Link className="panel feature" style={{ color: "inherit", textDecoration: "none" }} href="/arena/admin" aria-current={section === "admin" ? "page" : undefined}><span className="feature-icon">🛡️</span><b>Administration</b><span>Whitelist et soldes des joueurs.</span></Link>}
     </nav>
     {section === "home" && <section className="panel lobby"><h2 className="section-title">Ton espace Arena</h2><p className="hint">Ouvre des boosters dans la boutique et retrouve tes cartes dans l’inventaire. La bataille de stats arrivera plus tard.</p></section>}
-    {section === "game" && <section className="panel lobby"><h2 className="section-title">Bataille de stats</h2><p className="hint">Le mode de jeu sera ajouté ici. Cette page ne modifie pas les modes actuels du site.</p><Link className="btn secondary wide" href="/arena">Retour à l’Arena</Link></section>}
+    {section === "game" && (supabase ? <ArenaStatsBattle supabase={supabase} userId={user.id} onWalletRefresh={refreshAccount}/> : <section className="panel lobby"><p className="notice">Connexion à l’Arena en cours…</p></section>)}
     {section === "shop" && <>
       <section className="panel lobby">
         <div className="history-head"><div><div className="eyebrow">Boutique Arena</div><h2 className="section-title">Booster de cartes</h2></div><span className="pill"><img src="/arena/coins.svg" alt="" width="18" height="18" style={{ verticalAlign: "middle", marginRight: 5 }}/> {numberFormat.format(account.coins)} Coins</span></div>
