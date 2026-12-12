@@ -119,18 +119,23 @@ export default function ArenaPortal({ section }: { section: Section }) {
   useEffect(() => {
     if (!supabase || !user || !account?.is_whitelisted) return;
     let active = true;
-    if (section === "shop") {
-      void supabase.rpc("arena_get_shop_state").then(({ data, error: stateError }) => {
-        if (stateError) throw stateError;
-        if (active) setShopState(data as ShopState);
-      }).catch(cause => { if (active) setError(errorText(cause)); });
-    }
-    if (section === "inventory") {
-      void supabase.rpc("arena_get_inventory").then(({ data, error: stateError }) => {
-        if (stateError) throw stateError;
-        if (active) setInventory(data as ArenaInventory);
-      }).catch(cause => { if (active) setError(errorText(cause)); });
-    }
+    const loadSectionData = async () => {
+      try {
+        if (section === "shop") {
+          const { data, error: stateError } = await supabase.rpc("arena_get_shop_state");
+          if (stateError) throw stateError;
+          if (active) setShopState(data as ShopState);
+        }
+        if (section === "inventory") {
+          const { data, error: stateError } = await supabase.rpc("arena_get_inventory");
+          if (stateError) throw stateError;
+          if (active) setInventory(data as ArenaInventory);
+        }
+      } catch (cause: unknown) {
+        if (active) setError(errorText(cause));
+      }
+    };
+    void loadSectionData();
     return () => { active = false; };
   }, [supabase, user?.id, account?.is_whitelisted, section]);
 
